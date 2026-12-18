@@ -1,5 +1,6 @@
 const Item = require('../models/Item');
 const InventoryUnit = require('../models/InventoryUnit');
+const { createStoreNotification } = require('../services/notificationService');
 
 // Helper function to calculate stock stats for items
 const calculateItemStats = (item, units) => {
@@ -226,6 +227,18 @@ exports.createItem = async (req, res, next) => {
         const allUnits = await InventoryUnit.find({ itemId: item._id });
         const finalItem = calculateItemStats(item, allUnits);
 
+        const addedQty = validation.unitsToAdd.length;
+        const actorName = req.username || 'Store Admin';
+        void createStoreNotification({
+            storeId: req.storeId,
+            type: 'item_added',
+            title: isNewItem ? 'New Product Added' : 'Stock Added to Product',
+            message: `${item.name}${addedQty > 0 ? ` (${addedQty} unit${addedQty === 1 ? '' : 's'})` : ''} added by ${actorName}.`,
+            actor: actorName,
+            referenceId: item._id.toString(),
+            metadata: { itemId: item._id.toString(), itemName: item.name, quantityAdded: addedQty }
+        });
+
         res.status(201).json({ success: true, data: finalItem });
     } catch (error) {
         next(error);
@@ -344,6 +357,17 @@ exports.updateItem = async (req, res, next) => {
 
             if (validation.unitsToAdd.length > 0) {
                 await InventoryUnit.insertMany(validation.unitsToAdd);
+                const actorName = req.username || 'Store Admin';
+                const addedQty = validation.unitsToAdd.length;
+                void createStoreNotification({
+                    storeId: req.storeId,
+                    type: 'item_added',
+                    title: 'Stock Added to Inventory',
+                    message: `${addedQty} unit${addedQty === 1 ? '' : 's'} added to ${item.name} by ${actorName}.`,
+                    actor: actorName,
+                    referenceId: item._id.toString(),
+                    metadata: { itemId: item._id.toString(), itemName: item.name, quantityAdded: addedQty }
+                });
             }
         }
 
@@ -363,11 +387,8 @@ exports.deleteItem = async (req, res, next) => {
         if (req.storeId) {
             item = await Item.findOne({
                 _id: id,
-                $or: [{ storeId: req.storeId }, { storeId: new RegExp(`^${req.storeId}$`, 'i') }]
+                $or: [{ storeId: req.storeId }, { storeId: new RegExp(`^${req.storeId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }]
             });
-        }
-        if (!item) {
-            item = await Item.findById(id);
         }
         if (!item) {
             return res.status(404).json({ success: false, message: 'Item not found' });

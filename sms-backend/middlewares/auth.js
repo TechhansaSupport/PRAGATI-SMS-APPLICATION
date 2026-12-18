@@ -7,6 +7,28 @@ const tenantStatusCache = new Map();
 const userAuthCache = new Map();
 const CACHE_TTL_MS = 60 * 1000;
 
+const isLicenseExpired = (store, tenant) => {
+    const rawExpiry = store?.licenseExpiry || tenant?.licenseExpiry || tenant?.license_expiry;
+    if (!rawExpiry || typeof rawExpiry !== 'string') return false;
+    const trimmed = rawExpiry.trim();
+    if (!trimmed) return false;
+    const dateOnlyMatch = trimmed.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    const expiryDate = dateOnlyMatch
+        ? new Date(`${trimmed}T23:59:59.999Z`)
+        : new Date(trimmed);
+    if (Number.isNaN(expiryDate.getTime())) return false;
+    return expiryDate.getTime() < Date.now();
+};
+
+exports.clearStoreAuthCache = (storeId) => {
+    if (!storeId) return;
+    for (const [key, value] of userAuthCache.entries()) {
+        if (value?.tenant?.storeId === storeId || value?.user?.storeId === storeId || key.includes(`_${storeId}_`)) {
+            userAuthCache.delete(key);
+        }
+    }
+};
+
 // Protect routes - verify JWT token
 exports.protect = async (req, res, next) => {
     let token;
@@ -18,6 +40,7 @@ exports.protect = async (req, res, next) => {
     if (!token || token === 'null' || token === 'undefined' || token.trim() === '') {
         return res.status(401).json({
             success: false,
+            code: 'TOKEN_INVALID',
             message: 'Not authorized to access this route, token missing or invalid'
         });
     }
@@ -48,7 +71,7 @@ exports.protect = async (req, res, next) => {
                 }
             } else if (tokenRole === 'frontdesk') {
                 user = await Frontdesk.findById(decoded.id).lean();
-                tenant = await Store.findOne({ storeId: decoded.storeId }).lean();
+                tenant = await Store.findOne({ storeId: user?.storeId || decoded.storeId }).lean();
                 if (user) {
                     user.role = 'frontdesk';
                 }
@@ -77,6 +100,7 @@ exports.protect = async (req, res, next) => {
         if (!user || !tenant) {
             return res.status(401).json({
                 success: false,
+                code: 'USER_NOT_FOUND',
                 message: 'User belonging to this token no longer exists'
             });
         }
@@ -100,10 +124,17 @@ exports.protect = async (req, res, next) => {
             }
         }
         
-        if (!pragatiTenant || pragatiTenant.status !== 'active') {
+        if (!pragatiTenant || pragatiTenant.status !== 'active' || tenant.status === 'suspended') {
             return res.status(403).json({
                 error: 'Your account has been suspended or revoked by Pragati. Please contact Techhansa support.',
                 code: 'TENANT_SUSPENDED'
+            });
+        }
+
+        if (isLicenseExpired(tenant, pragatiTenant)) {
+            return res.status(403).json({
+                error: 'Your store license has expired. Please contact Techhansa support to renew.',
+                code: 'TENANT_EXPIRED'
             });
         }
 
@@ -112,19 +143,144 @@ exports.protect = async (req, res, next) => {
         if (req.user) {
             req.user.role = req.role;
         }
-        req.storeId = decoded.storeId || tenant.storeId || user.storeId;
+        const cleanRole = String(req.role || '').toLowerCase().replace(/[\s-_]+/g, '');
+        req.storeId = (cleanRole === 'frontdesk' ? user.storeId : tenant.storeId) || decoded.storeId;
         req.username = decoded.username || user.username || user.frontdeskName;
+        const tokenAdminSessionId = decoded.adminSessionId || decoded.sessionId || null;
+        req.adminSessionId = tokenAdminSessionId;
+        req.sessionId = tokenAdminSessionId;
+
+        // Always perform an uncached live DB check for single Admin session validity & linked Frontdesk access state
+        const now = new Date();
+        const liveStore = await Store.findOne({ storeId: req.storeId })
+            .select('storeId status licenseExpiry isAdminLoggedIn adminSessionId adminSessionExpiresAt frontdeskAccessOpen')
+            .lean();
+
+        if (liveStore?.status === 'suspended') {
+            return res.status(403).json({
+                error: 'Your account has been suspended. Please contact Techhansa support.',
+                code: 'TENANT_SUSPENDED'
+            });
+        }
+        if (isLicenseExpired(liveStore, pragatiTenant)) {
+            return res.status(403).json({
+                error: 'Your store license has expired. Please contact Techhansa support to renew.',
+                code: 'TENANT_EXPIRED'
+            });
+        }
+
+        const adminSessionValid = Boolean(
+            liveStore &&
+            liveStore.isAdminLoggedIn === true &&
+            liveStore.adminSessionId &&
+            liveStore.adminSessionExpiresAt &&
+            new Date(liveStore.adminSessionExpiresAt) > now
+        );
+
+        // If the 24h Admin session expired without explicit logout, clear stale DB flags atomically
+        if (liveStore && liveStore.isAdminLoggedIn === true && !adminSessionValid) {
+            await Store.findOneAndUpdate(
+                {
+                    storeId: req.storeId,
+                    adminSessionId: liveStore.adminSessionId,
+                    isAdminLoggedIn: true
+                },
+                {
+                    $set: {
+                        isAdminLoggedIn: false,
+                        frontdeskAccessOpen: false,
+                        adminSessionId: null,
+                        adminSessionExpiresAt: null
+                    }
+                }
+            );
+            exports.clearStoreAuthCache(req.storeId);
+        }
+
+        if (cleanRole === 'frontdesk') {
+            if (!adminSessionValid) {
+                return res.status(403).json({
+                    success: false,
+                    code: 'ADMIN_NOT_LOGGED_IN',
+                    message: 'Your Store Admin has logged out. Please log in again later.'
+                });
+            }
+            if (!decoded.adminSessionId || decoded.adminSessionId !== liveStore.adminSessionId) {
+                return res.status(403).json({
+                    success: false,
+                    code: 'ADMIN_SESSION_CHANGED',
+                    message: 'Your Store Admin started a new session. Please log in again.'
+                });
+            }
+            if (liveStore.frontdeskAccessOpen !== true) {
+                return res.status(403).json({
+                    success: false,
+                    code: 'FRONTDESK_ACCESS_CLOSED',
+                    message: 'Frontdesk access has been closed by your Store Admin.'
+                });
+            }
+        } else if (cleanRole === 'storeadmin' || cleanRole === 'admin') {
+            if (!adminSessionValid || !tokenAdminSessionId || tokenAdminSessionId !== liveStore.adminSessionId) {
+                const sessionReplaced = Boolean(
+                    adminSessionValid &&
+                    liveStore?.adminSessionId &&
+                    liveStore.adminSessionId !== tokenAdminSessionId
+                );
+                return res.status(401).json({
+                    success: false,
+                    code: sessionReplaced ? 'ADMIN_SESSION_REPLACED' : 'ADMIN_SESSION_REVOKED',
+                    message: sessionReplaced
+                        ? 'Your session has expired because your account was logged in from another device.'
+                        : 'Your admin session has expired or logged out. Please log in again.'
+                });
+            }
+        }
+
         next();
     } catch (err) {
-        if (err.name === 'JsonWebTokenError' || err.name === 'TokenExpiredError') {
+        if (err.name === 'TokenExpiredError') {
+            const decodedExpired = jwt.decode(token);
+            const expiredSessionId = decodedExpired?.adminSessionId || decodedExpired?.sessionId;
+            if (decodedExpired?.storeId && expiredSessionId) {
+                try {
+                    await Store.findOneAndUpdate(
+                        {
+                            storeId: decodedExpired.storeId,
+                            adminSessionId: expiredSessionId,
+                            adminSessionExpiresAt: { $lte: new Date() },
+                            isAdminLoggedIn: true
+                        },
+                        {
+                            $set: {
+                                isAdminLoggedIn: false,
+                                frontdeskAccessOpen: false,
+                                adminSessionId: null,
+                                adminSessionExpiresAt: null
+                            }
+                        }
+                    );
+                    exports.clearStoreAuthCache(decodedExpired.storeId);
+                } catch {
+                    // Best-effort DB cleanup on expired JWT
+                }
+            }
             return res.status(401).json({
                 success: false,
+                code: 'TOKEN_INVALID',
+                message: 'Your 24-hour session has expired. Please log in again.'
+            });
+        }
+        if (err.name === 'JsonWebTokenError') {
+            return res.status(401).json({
+                success: false,
+                code: 'TOKEN_INVALID',
                 message: 'Not authorized to access this route, token invalid or expired'
             });
         }
         console.error('Auth Middleware Unexpected Error:', err);
         return res.status(401).json({
             success: false,
+            code: 'TOKEN_INVALID',
             message: 'Not authorized to access this route, invalid token'
         });
     }

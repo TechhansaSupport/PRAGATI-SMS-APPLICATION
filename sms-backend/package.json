@@ -4,6 +4,7 @@
   "description": "",
   "main": "server.js",
   "scripts": {
+    "build": "echo Build completed",
     "start": "node server.js",
     "dev": "node --watch-path=server.js --watch-path=config --watch-path=controllers --watch-path=middlewares --watch-path=models --watch-path=routes --watch-path=services server.js",
     "test": "echo \"Error: no test specified\" && exit 1"

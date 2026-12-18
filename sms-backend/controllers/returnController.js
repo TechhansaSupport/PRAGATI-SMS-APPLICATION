@@ -5,6 +5,7 @@ const InventoryUnit = require('../models/InventoryUnit');
 const Transaction = require('../models/Transaction');
 const StoreAudit = require('../models/StoreAudit');
 const Customer = require('../models/Customer');
+const { createStoreNotification } = require('../services/notificationService');
 
 // Serial matching helpers to handle bullets, prefixes, dashes, and whitespace
 const normalizeSerial = (str) => {
@@ -645,6 +646,24 @@ exports.processReturnOrReplacement = async (req, res, next) => {
             const { invalidateItemsCache } = require('./itemController');
             if (typeof invalidateItemsCache === 'function') invalidateItemsCache(storeId);
         } catch (e) {}
+
+        if (condition === 'defective') {
+            void createStoreNotification({
+                storeId,
+                type: 'wastage_added',
+                title: 'Wastage Item Logged',
+                message: `${returnedItem.name} (${returnQty} unit${returnQty === 1 ? '' : 's'}) added to wastage (${defectReason || 'Defective'}) on #${recordNumber} by ${processedBy}.`,
+                actor: processedBy,
+                referenceId: recordNumber,
+                metadata: {
+                    recordNumber,
+                    itemId: returnedItem.itemId,
+                    itemName: returnedItem.name,
+                    defectReason: defectReason || 'Defective',
+                    quantity: returnQty
+                }
+            });
+        }
 
         res.status(201).json({
             success: true,

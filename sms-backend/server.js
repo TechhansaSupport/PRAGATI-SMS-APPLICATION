@@ -55,7 +55,9 @@ const devOrigins = [
     'http://localhost:5000',
     'http://127.0.0.1:5000',
     'http://localhost:8000',
-    'http://127.0.0.1:8000'
+    'http://127.0.0.1:8000',
+    'http://localhost:8081',
+    'http://127.0.0.1:8081'
 ];
 
 const allowedOrigins = process.env.NODE_ENV === 'development'
@@ -141,6 +143,7 @@ app.use('/api/pragati', require('./routes/pragatiRoutes'));
 app.use('/api/store', require('./routes/storeRoutes'));
 app.use('/api/returns', require('./routes/returnRoutes'));
 app.use('/api/wastage', require('./routes/wastageRoutes'));
+app.use('/api/notifications', require('./routes/notificationRoutes'));
 
 // Serve frontend static files & SPA routing in production (or whenever not in local dev mode)
 let frontendDistPath = null;

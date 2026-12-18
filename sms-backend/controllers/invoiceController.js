@@ -8,6 +8,7 @@ const InventoryUnit = require('../models/InventoryUnit');
 const ReturnRecord = require('../models/ReturnRecord');
 const PDFDocument = require('pdfkit');
 const { sendStoreEmail, sendStoreWhatsApp } = require('../services/communicationService');
+const { createStoreNotification } = require('../services/notificationService');
 const axios = require('axios');
 
 exports.createInvoice = async (req, res, next) => {
@@ -199,6 +200,24 @@ exports.finalizeInvoice = async (req, res, next) => {
 
         invoice.status = 'finalized';
         await invoice.save();
+
+        const soldQty = (invoice.items || []).reduce((sum, it) => sum + (Number(it.quantity) || 1), 0);
+        const itemSummary = (invoice.items || []).map((it) => it.name).filter(Boolean).slice(0, 2).join(', ');
+        void createStoreNotification({
+            storeId: req.storeId,
+            type: 'item_sold',
+            title: 'New Sale Completed',
+            message: `Invoice #${invoice.invoiceNumber}: ${itemSummary || 'Items'} (${soldQty} unit${soldQty === 1 ? '' : 's'}) sold for ₹${Math.round(invoice.total || 0)} by ${billedBy}.`,
+            actor: billedBy,
+            referenceId: invoice.invoiceNumber,
+            metadata: {
+                invoiceId: invoice._id.toString(),
+                invoiceNumber: invoice.invoiceNumber,
+                total: invoice.total,
+                soldQty
+            }
+        });
+
         res.status(200).json({ success: true, data: invoice });
     } catch (error) {
         next(error);

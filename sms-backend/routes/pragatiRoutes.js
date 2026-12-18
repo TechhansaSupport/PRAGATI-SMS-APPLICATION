@@ -22,7 +22,9 @@ router.post('/webhook', express.json(), async (req, res) => {
     }
 
     // 2. Validate payload
-    const { event, slug, status } = req.body;
+    const { event, status } = req.body;
+    const rawSlug = String(req.body.slug || '').trim();
+    const slug = rawSlug.toLowerCase();
     if (!event || !slug || !status) {
       return res.status(400).json({ error: 'Missing event, slug, or status' });
     }
@@ -36,7 +38,7 @@ router.post('/webhook', express.json(), async (req, res) => {
       const { storeName, licenseKey, licenseExpiry, entity_id } = req.body;
       
       const newStore = await Store.findOneAndUpdate(
-        { slug },
+        { $or: [{ slug }, { entityId: entity_id }] },
         {
           slug,
           code: slug, // fallback mapping
@@ -63,7 +65,7 @@ router.post('/webhook', express.json(), async (req, res) => {
     }
 
     const tenant = await Store.findOneAndUpdate(
-      { $or: [{ slug }, { code: slug }, { storeId: slug }] },
+      { $or: [{ slug }, { slug: rawSlug }, { code: slug }, { code: rawSlug }, { storeId: slug }, { storeId: rawSlug }] },
       updateData,
       { new: true }
     );

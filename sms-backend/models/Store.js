@@ -188,7 +188,8 @@ const storeSchema = new mongoose.Schema({
         type: String,
         unique: true,
         sparse: true,
-        trim: true
+        trim: true,
+        lowercase: true
     },
     productCustomFields: [{
         name: { type: String, required: true },
@@ -216,6 +217,30 @@ const storeSchema = new mongoose.Schema({
         type: String,
         default: '',
         trim: true
+    },
+    isAdminLoggedIn: {
+        type: Boolean,
+        default: false
+    },
+    adminSessionId: {
+        type: String,
+        default: null
+    },
+    adminSessionExpiresAt: {
+        type: Date,
+        default: null
+    },
+    frontdeskAccessOpen: {
+        type: Boolean,
+        default: false
+    },
+    adminPushNotificationsEnabled: {
+        type: Boolean,
+        default: true
+    },
+    adminExpoPushTokens: {
+        type: [String],
+        default: []
     }
 }, {
     timestamps: true
